@@ -1,0 +1,16 @@
+# Binaries and compiled files
+*.exe
+*.o
+*.so
+*.dll
+*.dylib
+*.ppu
+
+# Nim cache and documentation
+.nimcache/
+docs/
+
+# Temporary files
+*.tmp
+*~
+.nim.cfg
