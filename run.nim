@@ -67,8 +67,8 @@ proc mallocRunState(s: var RunState, p: Config) =
   let kvDim = p.nKvHeads * p.headDim ## 1024
 
   # Helper to allocate and cast
-  template allocate(size: int): ptr UncheckedArray[float32] =
-    cast[ptr UncheckedArray[float32]](alloc0(size * sizeof(float32)))
+  template allocate(size: uint): ptr UncheckedArray[float32] =
+    cast[ptr UncheckedArray[float32]](alloc0(cast[int](size) * sizeof(float32)))
 
   s.x = allocate(p.dim)
   s.xb = allocate(p.dim)
@@ -88,3 +88,20 @@ proc freeRunState(s: var RunState) =
   # Manually deallocate pointers
   for p in [s.x, s.xb, s.xb2, s.xb3, s.hb, s.hb2, s.q, s.k, s.v, s.att, s.logits, s.keyCache, s.valueCache]:
     if p != nil: dealloc(p)
+
+# Map GGUF layers to transformer weights
+proc memoryMapWeights(w: var TransformerWeights, p: Config, basePtr: pointer) =
+  var offset = cast[ByteAddress](basePtr)
+
+  template mapNext(field: untyped, size: uint) =
+    w.field = cast[ptr UncheckedArray[float32]](offset)
+    offset += cast[int](size) * sizeof(float32)
+
+  mapNext(wcls, p.vocabSize * p.dim) # last layer in the TR
+  mapNext(rmsFinalWeight, p.dim)
+  mapNext(tokenEmbeddingTable, p.vocabSize * p.dim)
+  mapNext(wk, p.dim * (p.nKvHeads * p.headDim))
+  mapNext(wkNorm, p.headDim)
+  mapNext(rmsAttWeight, p.dim)
+  mapNext(wo, (p.nHeads * p.headDim) * p.dim)
+  mapNext(wq, p.dim * (p.nHeads * p.headDim))
