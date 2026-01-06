@@ -1,7 +1,7 @@
 ## Inference for GGUF Qwen-3 models in pure Nim
 
 import std/memfiles
-
+import std/strutils
 
 ## ----------------------------------------------------------------------------
 ## Transformer model
@@ -97,11 +97,78 @@ proc memoryMapWeights(w: var TransformerWeights, p: Config, basePtr: pointer) =
     w.field = cast[ptr UncheckedArray[float32]](offset)
     offset += cast[int](size) * sizeof(float32)
 
-  mapNext(wcls, p.vocabSize * p.dim) # last layer in the TR
-  mapNext(rmsFinalWeight, p.dim)
-  mapNext(tokenEmbeddingTable, p.vocabSize * p.dim)
-  mapNext(wk, p.dim * (p.nKvHeads * p.headDim))
-  mapNext(wkNorm, p.headDim)
-  mapNext(rmsAttWeight, p.dim)
-  mapNext(wo, (p.nHeads * p.headDim) * p.dim)
+  mapNext(wcls, p.vocabSize * p.dim) # last layer in TR
+  mapNext(rmsFinalWeight, p.dim) # right before the last
+  mapNext(tokenEmbeddingTable, p.vocabSize * p.dim) # first layer
+  mapNext(wk, p.dim * (p.nKvHeads * p.headDim)) # 1024 x 1024 = dim (1024) x numKvHeads (8) x p.headDim (128)
+  mapNext(wkNorm, p.headDim) # headDim (128)
+  mapNext(rmsAttWeight, p.dim) # dimension (1024)
+  mapNext(wo, (p.nHeads * p.headDim) * p.dim) # attention heads (16) x head dim (128) * dim
   mapNext(wq, p.dim * (p.nHeads * p.headDim))
+  mapNext(wqNorm, p.headDim) # headDim (128)
+  mapNext(wv, p.dim * (p.nKvHeads * p.headDim)) # equal to wk
+  mapNext(w2, p.hiddenDim * p.dim) # ffn.down 3072 * 1024
+  mapNext(w3, p.dim * p.hiddenDim) # ffn.gate
+  mapNext(rmsFfnWeight, p.dim) # ffn.norm
+  mapNext(w1, p.dim * p.hiddenDim) # ffn.up
+
+# load the GGUF config file
+proc loadConfig(t: var Transformer) =  
+  for line in lines("header.txt"):
+    let parts = line.split('=', maxsplit = 1)
+    if parts.len() < 2: continue
+    let key = parts[0]
+    let value = parts[1]
+
+    # Match keys
+    case key
+    of "QWEN3_EMBEDDING_LENGTH":
+      t.config.dim = parseUInt(value)
+    of "QWEN3_FEED_FORWARD_LENGTH":
+      t.config.hiddenDim = parseUInt(value)
+    of "QWEN3_BLOCK_COUNT":
+      t.config.nLayers = parseUInt(value)
+    of "QWEN3_ATTENTION_HEAD_COUNT":
+      t.config.nHeads = parseUInt(value)
+    of "QWEN3_ATTENTION_HEAD_COUNT_KV":
+      t.config.nKvHeads = parseUInt(value)
+    of "QWEN3_CONTEXT_LENGTH":
+      t.config.seqLen = parseUInt(value)
+    of "QWEN3_ATTENTION_KEY_LENGTH":
+      t.config.headDim = parseUInt(value)
+    of "TOKENIZER_GGML_TOKENS":
+      let lenIdx = value.find("ARRAY_LENGTH=") # handling nested config
+      if lenIdx != -1:
+        t.config.vocabSize = parseUInt(value[lenIdx + "ARRAY_LENGTH=".len()..^1])
+
+proc newTramsformer*(path: string): Transformer =
+  # Open file with mmap
+  result.mfile = memfiles.open(path)
+
+  let weightPtr = cast[pointer](cast[ByteAddress](result.mFile.mem) + 5951648)
+
+  loadConfig(result)
+  memoryMapWeights(result.weights, result.config, weightPtr)
+  mallocRunState(result.state, result.config)
+
+proc `=destroy`*(t: var Transformer) =
+  ## Automatically called when Transformer goes out of scope
+  freeRunState(t.state)
+  if t.mFile.mem != nil:
+    t.mFile.close()
+
+
+# ----------------------------------------------------------------------------
+# neural net blocks; the dynamics of the Transformer
+
+
+
+when isMainModule:
+  import std/unittest
+
+  suite "Transformer Inline Tests":
+    test "config load":
+      var t = Transformer()
+      loadConfig(t)
+      echo "loaded config:"
+      echo t.config
